@@ -16,6 +16,8 @@ from counseling.rapport import choose_action
 DIRECTION_LIMIT = 10
 CAREER_CONCERN_QUESTION = "지금 진로와 관련해서 어떤 고민이 있으신가요?"
 CRITERION_QUESTION = "진로를 선택할 때 본인이 중요하게 생각하는 것은 무엇인가요?"
+# 모델이 현재 고민에 맞춘 경험 질문을 빠뜨렸을 때만 붙인다. 알아가기 질문과 겹치지 않게 진로 고민에 연결한다.
+EXPERIENCE_QUESTION = "지금 고민과 관련해 직접 해봤거나 해보고 싶은 활동이 있나요?"
 RECOMMENDATION_FALLBACK = "지금까지 확인한 경험과 기준만으로는 진로 후보를 추천하기 어려워요."
 RETRY_CONTENT = "답변을 제대로 만들지 못했어요. 같은 내용을 한 번 더 보내 주시면 다시 답할게요."
 # 알아가기 중 필수 질문이 빠졌을 때 붙이는 질문. 진로 고민을 묻는 일반 질문은 알아가기에 맞지 않는다.
@@ -24,6 +26,8 @@ RECOMMENDATION_ERRORS = {"recommendation_not_allowed", "recommendation_missing_c
 QUESTION_MARKS = ("?", "？")
 _QUOTED = re.compile(r"‘[^’\n]*’|“[^”\n]*”|'[^'\n]*'|\"[^\"\n]*\"|「[^」\n]*」|『[^』\n]*』")
 _SENTENCE_END = re.compile(r"[.!?](?=\s)|[。！？\n]")  # 3.5 같은 소수점은 문장 끝이 아니다
+# 마침표 바로 앞이 Ph.D·M.S·e.g 같은 약어나 Dr 같은 호칭이면 그 마침표는 문장 끝이 아니다.
+_ABBREVIATION = re.compile(r"(?<![A-Za-z.])(?:[A-Za-z]+(?:\.[A-Za-z]+)+|Dr|Mr|Mrs|Ms|Prof)$")
 
 
 @dataclass
@@ -265,7 +269,7 @@ def plan_turn(state, result, turn, current_rapport_id=None, card=None, restart=F
         plan.update(question="confirm", confirm_items=[item["text"]], confirm_item_ids=[item["id"]],
                     fixed_question=_confirmation_question(state, item))
     elif enabled and stage == "career" and result.request_type == "recommendation" and not experiences:
-        plan.update(question="gather_experience", fixed_question="지금까지 재미있었던 경험이나 해보고 싶은 활동은 무엇인가요?")
+        plan.update(question="gather_experience", fallback_question=EXPERIENCE_QUESTION)
     elif enabled and stage == "career" and result.request_type == "recommendation" and not criteria:
         # 알아가기에서 확인된 경험이 있으면 그 경험에서 출발한 기준 질문을 모델이 만들고, 빠뜨리면 고정 질문으로 보완한다.
         if set(experiences) & rapport_item_ids(state):
@@ -332,6 +336,11 @@ def format_turn_plan(plan):
                      "그 경험에서 중요했던 점이 진로를 고를 때도 중요한지 묻는 질문 하나를 question에만 쓰고 content에는 질문을 "
                      "쓰지 않는다. 다른 기준을 말할 여지는 질문 안에 둔다. 예: '알아가기에서 ~가 즐거웠다고 하셨는데, 진로를 고를 "
                      "때도 ~이 중요할까요, 아니면 다른 점이 더 중요할까요?'")
+    elif plan["question"] == "gather_experience":
+        lines.append("추천에 필요한 경험·관심 활동이 아직 없다. content에서는 먼저 요청에 답한다(아직 고를 수 없는 이유, 필요하면 "
+                     "일반 정보). 현재 고민하는 방향과 관련해 직접 해봤거나 해보고 싶은 활동을 묻는 질문 하나를 question에만 "
+                     "쓴다. 알아가기에서 이미 물은 질문을 반복하지 않는다. 예: '생명공학과 관련해 직접 해봤거나 해보고 싶은 "
+                     "활동이 있나요?'")
     elif plan["question"] == "confirm":
         lines.append("다음 해석을 확인하는 질문 하나로 한다: " + "; ".join(plan["confirm_items"]))
     elif plan["question"] == "follow_up":
@@ -364,7 +373,8 @@ def _split_trailing_question(content):
     if not masked.endswith(QUESTION_MARKS):
         return content, None
     end = len(masked.rstrip("?？"))
-    start = max((m.end() for m in _SENTENCE_END.finditer(masked, 0, end)), default=0)
+    start = max((m.end() for m in _SENTENCE_END.finditer(masked, 0, end)
+                 if not (m.group() == "." and _ABBREVIATION.search(masked, 0, m.start()))), default=0)
     return content[:start].rstrip(), content[start:].strip()
 
 

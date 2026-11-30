@@ -26,6 +26,11 @@ def test_question_data_is_consistent():
     assert R.DEFAULT_OPENER_ID in R.QUESTIONS_BY_ID
 
 
+# 모델이 질문을 빠뜨리면 코드가 원문을 그대로 붙이므로, 원문부터 존댓말이어야 한다.
+def test_questions_are_polite():
+    assert [q["id"] for q in R.QUESTIONS if not q["text"].endswith("요?")] == []
+
+
 def test_select_prefers_category_and_tag_overlap_without_duplicates():
     picked = R.select_questions("values", ["stability"], exclude_ids=set(), limit=5, rng=rng())
     ids = [q["id"] for q in picked]
@@ -130,6 +135,31 @@ def test_skip_applies_only_to_current_question():
     r3 = R.apply_classification(r, signals(rapport_skipped=True), turn=2, rng=rng())
     assert R.current_question(r3) is None
     assert sum(q["status"] == "skipped" for q in r3["questions"]) == 1
+
+
+# 정보가 없어 첫 질문만 있을 때 그 질문을 건너뛰어도 알아가기가 끝나지 않고 다른 질문을 묻는다.
+def test_skipping_only_question_adds_another_instead_of_finishing():
+    r = R.empty_rapport()
+    R.open_with_default(r)
+    r = R.apply_classification(r, signals(rapport_skipped=True), turn=1, rng=rng())
+    assert r["done"] is False
+    nxt = R.choose_action(r, 1)
+    assert nxt["type"] == "ask"
+    assert nxt["question"]["id"] != R.DEFAULT_OPENER_ID
+    assert not R.QUESTIONS_BY_ID[nxt["question"]["id"]]["light"]
+
+
+# 질문을 상한까지 모두 건너뛰면 더 묻지 않고 마무리한다.
+def test_skipping_every_question_up_to_limit_finishes():
+    r = R.empty_rapport()
+    R.open_with_default(r)
+    for turn in range(1, R.MAX_QUESTIONS + 1):
+        r = R.apply_classification(r, signals(rapport_skipped=True), turn=turn, rng=rng())
+        action = R.choose_action(r, turn)
+        if action["question"]:
+            R.apply_reply(r, action, action["question"]["id"])
+    assert len(r["questions"]) == R.MAX_QUESTIONS
+    assert r["done"] and r["end_reason"] == "completed"
 
 
 def test_completion_triggers_wrap_up_once():

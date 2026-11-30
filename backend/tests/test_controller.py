@@ -69,6 +69,20 @@ def test_recommendation_gate_requires_confirmed_experience_and_criterion():
     assert "recommendation_gate" in plan["triggered_rules"]
 
 
+# 경험이 없을 때는 알아가기 질문을 반복하는 고정 문장 대신, 현재 고민에 맞춘 경험 질문을 모델이 만들게 한다.
+def test_gather_experience_question_follows_current_concern():
+    state = state_with_items()
+    state["experiences"] = []
+    plan = C.plan_turn(state, signals(request_type="recommendation"), 3)
+    assert plan["fixed_question"] is None
+    assert plan["fallback_question"] == C.EXPERIENCE_QUESTION
+    assert "현재 고민하는 방향과 관련해" in C.format_turn_plan(plan)
+    asked = "회로 설계와 관련해 직접 해봤거나 해보고 싶은 활동이 있나요?"
+    assert C.finalize_reply(state, plan, model_reply(content="아직 고르기 어려워요.", question=asked)).question == asked
+    reply = C.finalize_reply(state, plan, model_reply(content="아직 고르기 어려워요.", question=None))
+    assert reply.question == C.EXPERIENCE_QUESTION and "missing_question" in reply.warnings
+
+
 # 추천이 막힌 턴에만 경험을 특정 분야 방향과 연결하지 말라고 응답 모델에 지시한다.
 def test_closed_gate_tells_reply_not_to_link_experience_to_fields():
     state = state_with_items()
@@ -336,7 +350,7 @@ def test_recommendation_is_rejected_when_gate_is_closed():
     reply = C.finalize_reply(state, plan, model_reply(recommendations=[recommendation([2])]))
     assert "recommendation_not_allowed" in reply.validation_errors
     assert "회로 설계 분야" not in reply.content
-    assert reply.question == plan["fixed_question"]
+    assert reply.question == C.EXPERIENCE_QUESTION
 
 
 # 후보별 근거에는 확인된 경험과 기준이 모두 있어야 하며, 없는 항목이나 미확인 항목도 금지한다.
@@ -407,12 +421,17 @@ def test_trailing_content_question_moves_to_empty_question_slot():
     assert reply.discarded is None
 
 
-# 문장 경계는 공백·줄바꿈 앞의 마침표로 판단해, 학점 같은 소수점에서 질문을 잘못 자르지 않는다.
+# 문장 경계는 공백·줄바꿈 앞의 마침표로 판단해, 학점 같은 소수점이나 Ph.D. 같은 약어에서 질문을 잘못 자르지 않는다.
 @pytest.mark.parametrize("content,body,question", [
     ("평균 학점은 3.5 정도예요. 4.0 이상이 필요한가요?", "평균 학점은 3.5 정도예요.", "4.0 이상이 필요한가요?"),
     ("학점 3.5 이상이 필요한가요?", "", "학점 3.5 이상이 필요한가요?"),
     ("공정과 설계가 있어요.\n- 공정\n- 설계\n어느 쪽이 끌리시나요??", "공정과 설계가 있어요.\n- 공정\n- 설계",
      "어느 쪽이 끌리시나요??"),
+    ("연구와 실무는 다릅니다. Ph.D. 과정에 관심이 있으신가요?", "연구와 실무는 다릅니다.",
+     "Ph.D. 과정에 관심이 있으신가요?"),
+    ("M.S. 과정과 Ph.D. 과정 중 어느 쪽이 궁금하신가요?", "", "M.S. 과정과 Ph.D. 과정 중 어느 쪽이 궁금하신가요?"),
+    ("Dr. Kim 연구실을 소개했어요. Prof. Lee 연구실도 궁금하신가요?", "Dr. Kim 연구실을 소개했어요.",
+     "Prof. Lee 연구실도 궁금하신가요?"),
 ])
 def test_trailing_question_split_respects_sentence_boundaries(content, body, question):
     assert C._split_trailing_question(content) == (body, question)
@@ -497,7 +516,7 @@ def test_blocked_recommendation_explains_reason_with_fixed_question():
     plan = C.plan_turn(state, signals(request_type="recommendation"), 2)
     reply = C.finalize_reply(state, plan, model_reply(recommendations=[recommendation([2])]))
     assert "recommendation_not_allowed" in reply.validation_errors
-    assert reply.content == C.RECOMMENDATION_FALLBACK + "\n\n" + plan["fixed_question"]
+    assert reply.content == C.RECOMMENDATION_FALLBACK + "\n\n" + C.EXPERIENCE_QUESTION
     assert reply.discarded["reply"]["recommendations"][0]["candidate"] == "회로 설계 분야"
 
 

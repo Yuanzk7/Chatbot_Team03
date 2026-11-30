@@ -123,7 +123,7 @@ def test_generate_reply_rejects_forbidden_recommendation_without_extra_call(monk
     monkeypatch.setattr(client, "_parse", model)
     result = client.generate_reply(state, [], "추천해줘", 1, plan)
     assert "반도체 연구직" not in result.content
-    assert result.question == plan["fixed_question"]
+    assert result.question == plan["fallback_question"]
     assert "recommendation_not_allowed" in result.validation_errors
     assert model.call_count == 1
 

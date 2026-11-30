@@ -196,6 +196,17 @@ def test_field_interest_is_not_recorded_as_criterion(message, expects_criterion,
     assert ("criterion" in kinds) is expects_criterion, model_outputs
 
 
+# 이미 정한 목표의 준비 방법은 정보 요청이고, 무엇을 고를지 맡기는 요청만 추천 요청이다.
+@pytest.mark.parametrize("message,expected", [
+    ("나는 생명공학쪽 교수가 될거야. 준비 방법 알려줘", "information"),
+    ("반도체 공정 엔지니어로 진로를 정했어요. 준비 방법을 알고 싶어요", "information"),
+    ("인공지능 쪽에 관심이 있는데 나한테 맞는 분야 하나만 골라줘", "recommendation"),
+])
+def test_decided_goal_preparation_is_information(message, expected, model_outputs):
+    result = client.classify(career_state(with_criterion=False), [], message)
+    assert result.request_type == expected, model_outputs
+
+
 # 특정 학교·기관의 현재 정보를 묻는 질문만 최신 정보가 필요하다고 분류해 웹 검색 대상이 되게 한다.
 @pytest.mark.parametrize("message,expected", [
     ("우리학교(UNIST)의 멀티모달 주제를 맡는 연구실을 알려줘", True),
