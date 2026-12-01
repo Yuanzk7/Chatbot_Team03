@@ -3,7 +3,7 @@ import Composer from '../components/Composer.jsx'
 import SidePanel from '../components/panel/SidePanel.jsx'
 import RoomList from '../components/RoomList.jsx'
 
-// 상담 화면: 헤더 + (알아가기·진로 상담 목록 또는 고른 채팅의 말풍선 목록·입력창) + 사용자가 열었을 때의 진로맵.
+// 상담 화면: 헤더 + (알아가기·진로 상담 목록 또는 고른 채팅의 말풍선 목록·입력창) + 사용자가 열었을 때의 진로맵 패널.
 // nav가 없으면(나눌 수 없는 이전 버전 상담) 목록 없이 한 채팅만 보여준다.
 export default function ChatScreen({ header, nav, chat, composer, panel }) {
   const showHome = nav?.view === 'home'
@@ -23,16 +23,22 @@ export default function ChatScreen({ header, nav, chat, composer, panel }) {
               </span>
             )}
           </span>
-          <button
-            type="button"
-            className={`secondary panel-toggle${panel.open ? ' open' : ''}`}
-            onClick={panel.onToggle}
-            aria-expanded={panel.open}
-            aria-controls="career-map-panel"
-          >
-            진로맵
-            {panel.stale && <span className="dot" aria-label="추가 대화 미반영" />}
-          </button>
+          {/* 끝난 상담에서는 진로맵 결과 화면을 열고, 상담 중에는 진로맵을 만드는 패널을 연다. */}
+          {panel.ended ? (
+            <button type="button" className="secondary" onClick={panel.onShowMap}>
+              진로맵
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`secondary panel-toggle${panel.open ? ' open' : ''}`}
+              onClick={panel.onToggle}
+              aria-expanded={panel.open}
+              aria-controls="career-map-panel"
+            >
+              진로맵
+            </button>
+          )}
           <button type="button" className="secondary" onClick={header.onNewSession} disabled={header.busy}>
             새 상담
           </button>
@@ -58,12 +64,9 @@ export default function ChatScreen({ header, nav, chat, composer, panel }) {
             </>
           )}
         </main>
-        {panel.open && (
+        {panel.open && !panel.ended && (
           <SidePanel
-            careerMap={panel.careerMap}
-            stale={panel.stale}
             canSummarize={panel.canSummarize}
-            ended={panel.ended}
             summarizing={panel.summarizing}
             summaryError={panel.summaryError}
             onSummarize={panel.onSummarize}

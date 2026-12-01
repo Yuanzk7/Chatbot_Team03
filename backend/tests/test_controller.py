@@ -408,6 +408,29 @@ def test_content_question_is_dropped_when_question_field_is_used():
     assert reply.discarded == {"content_question": "다른 직업도 궁금하신가요?"}
 
 
+# 11/30 실제 사례: 질문 필드의 질문을 본문 중간에도 쓰면 본문에서 빼고 끝에 한 번만 전달한다.
+def test_question_repeated_mid_content_is_delivered_once():
+    state = state_with_items()
+    plan = C.plan_turn(state, signals(request_type="information"), 2)
+    question = "현재 몇 학년이신가요?"
+    reply = C.finalize_reply(state, plan, model_reply(
+        content=f"연구실 주제를 비교해 보세요. {question} 학년에 맞춰 우선순위를 조정해 드릴게요.", question=question))
+    assert reply.validation_errors == []
+    assert "duplicate_question" in reply.warnings
+    assert reply.content == f"연구실 주제를 비교해 보세요. 학년에 맞춰 우선순위를 조정해 드릴게요.\n\n{question}"
+    assert reply.content.count(question) == 1
+
+
+# 인용한 질문은 질문 필드와 같아도 설명의 일부이므로 본문에 남긴다.
+def test_quoted_copy_of_question_stays_in_content():
+    state = state_with_items()
+    plan = C.plan_turn(state, signals(request_type="information"), 2)
+    question = "왜 이 현상이 생길까?"
+    content = f"논문은 “{question}”에서 출발해요. 이런 질문을 정리해 보세요."
+    reply = C.finalize_reply(state, plan, model_reply(content=content, question=question))
+    assert reply.content == content + "\n\n" + question
+
+
 # 질문 필드가 비어 있고 질문이 허용된 턴이면 본문 끝의 질문을 question으로 옮겨 관리한다.
 def test_trailing_content_question_moves_to_empty_question_slot():
     state = state_with_items()

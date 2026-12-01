@@ -450,6 +450,13 @@ def finalize_reply(state, plan, reply):
         if extra:
             warnings.append("multiple_questions")
             discarded["extra_questions"] = extra
+        start = _mask_quotes(content).find(question)
+        if start >= 0:
+            # 같은 질문을 본문 중간에도 썼으면 본문에서 빼고 끝에 한 번만 붙인다. 인용 안의 질문은 그대로 둔다.
+            warnings.append("duplicate_question")
+            before, after = content[:start].rstrip(" "), content[start + len(question):].lstrip(" ")
+            gap = " " if before and after and not before.endswith("\n") and not after.startswith("\n") else ""
+            content = re.sub(r"\n{3,}", "\n\n", before + gap + after).strip()
     metadata = None
     if not errors:
         content, metadata = exploration.prepare_reply(plan.get("exploration"), reply, content)

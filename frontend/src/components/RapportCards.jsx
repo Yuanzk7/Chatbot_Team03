@@ -1,10 +1,7 @@
-// 라포 카드: 알아가기가 끝나면 윤이가 대화를 보고 고른 카드 한 장을 보여주고, 진로 상담을 시작하는 버튼을 둔다.
-// 그림 파일(assets/cards/card-<id>.webp)이 있으면 그림을, 없으면 이모지 카드를 보여준다
-const images = import.meta.glob('../assets/cards/card-*.webp', { eager: true, import: 'default' })
+import { cardImage } from '../cardImages.js'
 
-function cardImage(id) {
-  return images[`../assets/cards/card-${id}.webp`] ?? null
-}
+// 라포 카드: 알아가기가 끝나면 윤이가 대화를 보고 고른 카드 한 장을 보여주고, 진로 상담을 시작하는 버튼을 둔다.
+// 그림 파일이 있으면 그림을, 없으면 이모지 카드를 보여준다
 
 export default function RapportCards({ cards, busy, onStart, startLabel }) {
   const card = cards.offered[0]

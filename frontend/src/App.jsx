@@ -10,6 +10,7 @@ import {
 } from './api'
 import NameScreen from './screens/NameScreen.jsx'
 import ChatScreen from './screens/ChatScreen.jsx'
+import CareerMapScreen from './screens/CareerMapScreen.jsx'
 import './styles/app.css'
 
 const STORAGE_KEY = 'career-chat-session-id'
@@ -24,13 +25,14 @@ export default function App() {
   const [messages, setMessages] = useState([])
   // 서버가 갱신하는 상담 상태. 호칭, 대화 단계와 카드 표시 여부를 판단한다.
   const [state, setState] = useState(null)
-  // 정리 결과(진로맵)와 마지막 메시지 id. 둘을 비교해 '추가 대화 미반영'을 판단한다
+  // 정리 결과(진로맵). 진로맵을 만들면 상담이 끝난다.
   const [careerMap, setCareerMap] = useState(null)
-  const [lastMessageId, setLastMessageId] = useState(0)
   const [summarizing, setSummarizing] = useState(false)
   const [summaryError, setSummaryError] = useState(null)
-  // 사용자가 진로맵을 열었는지 관리한다. 내부 상담 기록은 별도 화면으로 표시하지 않는다.
+  // 상담 중에 진로맵을 만드는 패널을 열었는지 관리한다.
   const [mapOpen, setMapOpen] = useState(false)
+  // 진로맵 결과를 전체 화면으로 보여주는지 관리한다. 끝난 상담에서 대화를 다시 볼 때는 끈다.
+  const [mapScreen, setMapScreen] = useState(false)
   const [input, setInput] = useState('')
   // 전송 중인 사용자 메시지 { content, requestId }
   const [pending, setPending] = useState(null)
@@ -46,7 +48,6 @@ export default function App() {
   // 전송·정리·카드 선택 중 하나라도 진행 중이면 전송·정리·새 상담을 모두 막는다
   const busy = pending !== null || summarizing || Boolean(cardBusy)
   const displayName = state?.preferred_name || name
-  const stale = careerMap !== null && lastMessageId > careerMap.based_on_message_id
   const hasUserMessages = messages.some((m) => m.role === 'user')
   const pendingCards =
     state?.conversation_stage === 'cards' && state?.rapport?.cards && state.rapport.cards.chosen_id === null && !state.rapport.cards.dismissed
@@ -108,7 +109,7 @@ export default function App() {
     setState(newState)
     setCareerMap(null)
     setMapOpen(false)
-    setLastMessageId(message.id)
+    setMapScreen(false)
     setSummaryError(null)
     setPending(null)
     setError(null)
@@ -129,7 +130,8 @@ export default function App() {
           setMessages(data.messages)
           setState(data.state)
           setCareerMap(data.career_map)
-          setLastMessageId(data.last_message_id)
+          // 진로맵을 만들어 끝난 상담은 진로맵 결과 화면부터 보여준다.
+          setMapScreen(Boolean(data.state.counseling_ended && data.career_map))
           setName(data.state.preferred_name ?? '')
           // 다시 열면 알아가기·진로 상담 목록부터 보여준다. 나눌 수 없는 이전 버전 진로 상담은 바로 채팅을 연다.
           const legacyCareer = data.state.career_started_turn == null && data.state.conversation_stage === 'career'
@@ -165,7 +167,6 @@ export default function App() {
       const { message, state: newState } = await sendMessage(sessionId, content, requestId)
       setMessages((prev) => [...prev, { id: `user-${requestId}`, role: 'user', content, turn: message.turn }, message])
       setState(newState)
-      setLastMessageId(message.id)
       setPending(null)
     } catch (e) {
       setPending(null)
@@ -199,8 +200,6 @@ export default function App() {
       const { messages: added, state: newState } = await chooseCard(sessionId, cardId)
       setMessages((prev) => [...prev, ...added])
       setState(newState)
-      // 다시 한 알아가기의 카드를 확인하면 새 메시지 없이 이전 진로 상담으로 돌아간다.
-      if (added.length > 0) setLastMessageId(added[added.length - 1].id)
       // 카드를 확인하면 진로 상담 채팅으로 바로 들어간다.
       setRoom('career')
     } catch (e) {
@@ -227,7 +226,6 @@ export default function App() {
       const { messages: added, state: newState } = await restartRapport(sessionId)
       setMessages((prev) => [...prev, ...added])
       setState(newState)
-      setLastMessageId(added[added.length - 1].id)
     } catch (e) {
       setError({ message: e.message, retry: null })
     } finally {
@@ -244,6 +242,9 @@ export default function App() {
       const { career_map, state: newState } = await summarize(sessionId)
       setCareerMap(career_map)
       setState(newState)
+      // 만든 진로맵은 상담을 마무리하는 결과로 전체 화면에 보여준다.
+      setMapOpen(false)
+      setMapScreen(true)
     } catch (e) {
       setSummaryError(e.message)
     } finally {
@@ -275,7 +276,7 @@ export default function App() {
     setState(null)
     setCareerMap(null)
     setMapOpen(false)
-    setLastMessageId(0)
+    setMapScreen(false)
     setError(null)
     setNameError(null)
     setScreen('name')
@@ -292,6 +293,30 @@ export default function App() {
         onNameChange={setName}
         error={nameError}
         onStart={handleStart}
+      />
+    )
+  }
+
+  // 진로맵을 정리하는 동안과 정리한 뒤에는 상담 화면 대신 진로맵 화면을 보여준다. 정리에 실패하면 패널에 오류를 보여준다.
+  if (summarizing) {
+    return <CareerMapScreen loading />
+  }
+
+  if (mapScreen && careerMap) {
+    return (
+      <CareerMapScreen
+        displayName={displayName}
+        card={headerCard}
+        careerMap={careerMap}
+        busy={busy}
+        onHome={handleHome}
+        onBack={() => {
+          // 끝난 상담의 진로 상담 채팅을 읽기 전용으로 다시 연다.
+          setMapScreen(false)
+          setRoom('career')
+          setView('chat')
+        }}
+        onNewSession={handleNewSession}
       />
     )
   }
@@ -341,8 +366,7 @@ export default function App() {
         open: mapOpen,
         onToggle: () => setMapOpen((cur) => !cur),
         onClose: () => setMapOpen(false),
-        careerMap,
-        stale,
+        onShowMap: () => setMapScreen(true),
         canSummarize: Boolean(sessionId) && hasUserMessages && !busy && !ended,
         ended,
         summarizing,
