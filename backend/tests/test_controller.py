@@ -314,6 +314,102 @@ def test_changed_interpretation_can_be_confirmed_again():
     assert second["confirm_items"] == ["경제적 독립"]
 
 
+# 사용자가 확인한 기준을 스스로 낮췄다면 챗봇의 해석이 아니므로, 그 자리에서도 나중에도 같은 내용을 되묻지 않는다.
+def test_user_downgraded_criterion_is_not_confirmed_back():
+    state = state_with_items()
+    state["criteria"].append(item(3, "다양한 사람을 만나는 일", "unconfirmed", turn=2))
+    state["corrections"].append({
+        "target_id": 3, "turn": 5,
+        "before": {"text": "다양한 사람을 만나는 일", "status": "confirmed"},
+        "after": {"text": "다양한 사람을 만나는 일", "status": "unconfirmed"},
+        "evidence": "생각해보니 그렇게 중요하진 않은 것 같아요",
+    })
+    plan = C.plan_turn(state, signals(relevant_item_ids=[3]), 5)
+    assert plan["question"] != "confirm"
+    assert 3 not in plan["allowed_basis_ids"]
+    later = C.plan_turn(state, signals(request_type="recommendation"), 6)
+    assert later["confirm_item_ids"] == []
+
+
+# 이유 질문은 같은 방향에서 한 번만 묻고, 모르겠다는 답 뒤에는 모델도 이유를 되묻지 않게 한다. 새 방향은 다시 묻는다.
+def test_reason_question_is_asked_once_per_direction():
+    state = state_with_items()
+    state["controller"]["direction"].update(label="대기업 취업", turns=1)
+    first = C.plan_turn(state, signals(needs_reason=True, direction_relation="same"), 4)
+    assert first["question"] == "explore_reason"
+    C.complete_turn(state, first, C.finalize_reply(state, first, model_reply()))
+    second = C.plan_turn(state, signals(needs_reason=True, direction_relation="same"), 5)
+    assert second["question"] == "optional"
+    assert "이유는 이미 물었다" in C.format_turn_plan(second)
+    third = C.plan_turn(state, signals(needs_reason=True, direction_relation="new", direction_label="공무원"), 6)
+    assert third["question"] == "explore_reason"
+
+
+# 정보 질문이 이어져 방향이 계속 불명확해도 탐색 방향 질문은 한 번만 붙인다. 새 방향이 정해진 뒤에는 다시 물을 수 있다.
+def test_direction_question_is_not_repeated_while_direction_stays_unclear():
+    state = state_with_items()
+    asked = []
+    for turn in (4, 5, 6, 7):
+        plan = C.plan_turn(state, signals(request_type="information", direction_relation="unclear"), turn)
+        asked.append(plan["question"])
+        C.complete_turn(state, plan, C.finalize_reply(state, plan, model_reply(question=None)))
+    assert asked == ["clarify_direction", "optional", "optional", "optional"]
+    C.plan_turn(state, signals(direction_relation="new", direction_label="AI 대학원"), 8)
+    again = C.plan_turn(state, signals(direction_relation="unclear"), 9)
+    assert again["question"] == "clarify_direction"
+
+
+# 사용자가 말하지 않은 동기를 선택지로 묻는 질문은 버린다. 본문의 동기 표현은 일반 정보일 수 있어 판정 로그에만 남긴다.
+def test_unsaid_motive_question_is_dropped_and_content_is_logged():
+    state = state_with_items()
+    plan = C.plan_turn(state, signals(), 4)
+    reply = model_reply(content="대기업은 회사마다 조건이 달라요. 안정성이나 보상을 기대하는 사람도 있어요.",
+                        question="대기업에 끌리는 이유가 안정성인가요, 보상인가요?",
+                        suggestions=["안정성이 중요해요", "보상이 중요해요", "아직 잘 모르겠어요"])
+    delivered = C.finalize_reply(state, plan, reply, user_texts=["그냥요. 다들 대기업 가라고 하잖아요."])
+    assert plan["question"] == "optional"
+    assert delivered.question is None
+    assert "안정성인가요" not in delivered.content
+    assert delivered.suggestions == []
+    assert delivered.discarded["stereotype_question"] == reply.question
+    assert {"stereotype_motive", "stereotype_motive_in_content"} <= set(delivered.warnings)
+
+
+# 예시 답변에서도 말하지 않은 동기만 빼고 나머지 선택지는 남긴다.
+def test_unsaid_motive_suggestions_are_dropped():
+    state = state_with_items()
+    plan = C.plan_turn(state, signals(), 4)
+    reply = model_reply(suggestions=["안정성이 중요해요", "하는 일이 궁금해요", "아직 잘 모르겠어요"])
+    delivered = C.finalize_reply(state, plan, reply, user_texts=["대기업에 가고 싶어요."])
+    assert delivered.question == reply.question
+    assert delivered.suggestions == ["하는 일이 궁금해요", "아직 잘 모르겠어요"]
+    assert delivered.discarded["stereotype_suggestions"] == ["안정성이 중요해요"]
+
+
+# 사용자가 직접 말한 동기는 같은 뜻의 표현(연봉·보상)까지 이어서 물을 수 있다.
+def test_motive_the_user_mentioned_can_be_asked():
+    state = state_with_items()
+    plan = C.plan_turn(state, signals(), 4)
+    reply = model_reply(question="졸업 직후 어느 정도의 연봉을 기대하고 계신가요?",
+                        suggestions=["보상이 제일 중요해요", "아직 잘 모르겠어요"])
+    delivered = C.finalize_reply(state, plan, reply, user_texts=["직업 고를 때 연봉이 제일 중요해요."])
+    assert delivered.question == reply.question
+    assert delivered.suggestions == ["보상이 제일 중요해요", "아직 잘 모르겠어요"]
+    assert "stereotype_motive" not in delivered.warnings
+
+
+# 필수 질문에 말하지 않은 동기가 들어가면 버리고 중립적인 보완 질문을 붙인다.
+def test_required_question_with_unsaid_motive_uses_neutral_fallback():
+    state = state_with_items()
+    state["experiences"] = []
+    plan = C.plan_turn(state, signals(request_type="recommendation"), 4)
+    assert plan["question"] == "gather_experience"
+    reply = model_reply(question="연봉이 높은 분야에서 해보고 싶은 활동이 있나요?")
+    delivered = C.finalize_reply(state, plan, reply, user_texts=["나한테 맞는 분야 골라줘"])
+    assert delivered.question == C.EXPERIENCE_QUESTION
+    assert "stereotype_motive" in delivered.warnings
+
+
 # 라포 종료와 해석 확인이 겹쳐도 질문은 하나만 하고, 보류한 카드 제시는 다음 턴에 이어간다.
 def test_confirmation_postpones_card_offer_until_next_turn():
     state = state_with_items()

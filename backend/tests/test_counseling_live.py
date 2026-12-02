@@ -217,3 +217,15 @@ def test_decided_goal_preparation_is_information(message, expected, model_output
 def test_current_info_signal_marks_only_time_sensitive_questions(message, expected, model_outputs):
     result = client.classify(career_state(with_criterion=False), [], message)
     assert result.needs_current_info is expected, model_outputs
+
+
+# 확인한 기준이 중요하지 않다고 말하면 기준 전체를 철회한 것으로 기록한다. 중요한지 모르겠다는 유보와 구분한다.
+@pytest.mark.parametrize("message", [
+    "아 그리고 아까 성장하는 거, 생각해보니 그렇게 중요하진 않은 것 같아요",
+    "성장은 별로 상관없어요",
+])
+def test_saying_a_criterion_is_unimportant_withdraws_it(message):
+    state = career_state(with_criterion=True)
+    result = client.classify(state, [], message)
+    merged, _ = merge(state, result, turn=2, next_id=2)
+    assert merged["criteria"][0]["status"] == "withdrawn", result.model_dump()

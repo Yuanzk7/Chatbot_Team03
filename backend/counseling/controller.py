@@ -28,6 +28,14 @@ _QUOTED = re.compile(r"‘[^’\n]*’|“[^”\n]*”|'[^'\n]*'|\"[^\"\n]*\"|�
 _SENTENCE_END = re.compile(r"[.!?](?=\s)|[。！？\n]")  # 3.5 같은 소수점은 문장 끝이 아니다
 # 마침표 바로 앞이 Ph.D·M.S·e.g 같은 약어나 Dr 같은 호칭이면 그 마침표는 문장 끝이 아니다.
 _ABBREVIATION = re.compile(r"(?<![A-Za-z.])(?:[A-Za-z]+(?:\.[A-Za-z]+)+|Dr|Mr|Mrs|Ms|Prof)$")
+# 사용자가 말하지 않은 통념상의 동기. 같은 묶음의 표현을 사용자가 직접 썼다면 그 묶음은 허용한다.
+MOTIVE_PATTERNS = {
+    "money": re.compile(r"연봉|보상|월급|급여|초봉|수입|소득|임금|인건비|생활비|돈"),
+    "stability": re.compile(r"안정"),
+    "worklife": re.compile(r"워라밸|저녁 있는 삶"),
+    "prestige": re.compile(r"네임밸류|인지도|명성|명예|사회적 지위|평판"),
+    "welfare": re.compile(r"(?<!사회)복지"),
+}
 
 
 @dataclass
@@ -58,6 +66,7 @@ def empty_controller(enabled=True):
         "asked_confirmations": {},         # 항목 id → 이미 질문했거나 사용자가 유보한 내용의 버전
         "last_question": None,             # 다음 입력의 짧은 동의·유보가 무엇을 가리키는지 판단할 단서
         "pending_card_offer": None,        # 다른 질문 때문에 아직 보여주지 못한 wrap_up/concern 카드
+        "asked_once": {},                  # 이유·방향 질문 유형 → 그 질문을 한 방향 이름. 같은 방향에서 다시 묻지 않는다
     }
 
 
@@ -142,6 +151,11 @@ def _queue_confirmations(state, result, turn):
         item = items.get(item_id)
         if item and item["status"] == "unconfirmed":
             controller["asked_confirmations"][str(item_id)] = _item_version(state, item)
+    # 사용자가 확인한 항목을 같은 문장 그대로 미확인으로 낮췄다면 챗봇의 해석이 아니라 사용자의 유보다. 되묻지 않는다.
+    for c in state["corrections"]:
+        if (c["turn"] == turn and c["target_id"] in items and c["before"]["text"] == c["after"]["text"]
+                and (c["before"]["status"], c["after"]["status"]) == ("confirmed", "unconfirmed")):
+            controller["asked_confirmations"][str(c["target_id"])] = _item_version(state, items[c["target_id"]])
     pending = controller["pending_confirmation_ids"]
     for item_id in sorted(relevant):
         if item_id in items and item_id not in pending:
@@ -176,6 +190,12 @@ def plan_rapport_turn(state, result, turn, current_rapport_id=None, check_confir
     action = choose_action(r, turn, hold=question != "rapport")
     return {"question": question, "confirm_items": confirm_items, "new_texts": new_texts,
             "rapport_action": action}
+
+
+# 이유·방향 질문을 지금 방향에서 이미 했는지 확인한다. 방향이 바뀌면 다시 물을 수 있다.
+def _asked_before(controller, question_type):
+    asked = controller["asked_once"]
+    return question_type in asked and asked[question_type] == controller["direction"]["label"]
 
 
 # 우선 질문과 카드 제시가 겹치면 카드를 보류한다. 다음 일반 턴에 다시 제시할 수 있도록 기록한다.
@@ -256,6 +276,11 @@ def plan_turn(state, result, turn, current_rapport_id=None, card=None, restart=F
         return _finish_plan(state, plan)
     direction = controller["direction"]
     pending = controller["pending_confirmation_ids"]
+    # 이유·방향 질문은 같은 방향에서 한 번만 묻는다. 이미 물었다면 일반 상담으로 이어가며 다시 묻지 않게 지시한다.
+    reason_due = enabled and result.needs_reason
+    clarify_due = enabled and stage == "career" and direction["needs_clarification"]
+    plan["asked_before"] = [q for q, due in (("explore_reason", reason_due), ("clarify_direction", clarify_due))
+                            if due and _asked_before(controller, q)]
     if enabled and stage == "career" and direction["awaiting_choice"]:
         plan["triggered_rules"].append("direction_checkpoint")
         if result.direction_choice == "unsure":
@@ -276,10 +301,10 @@ def plan_turn(state, result, turn, current_rapport_id=None, card=None, restart=F
             plan.update(question="gather_criterion", fallback_question=CRITERION_QUESTION)
         else:
             plan.update(question="gather_criterion", fixed_question=CRITERION_QUESTION)
-    elif enabled and result.needs_reason:
+    elif reason_due and "explore_reason" not in plan["asked_before"]:
         plan["triggered_rules"].append("confirm_interpretation")
         plan.update(question="explore_reason", fixed_question="그 선택을 생각하게 된 이유나 경험은 무엇인가요?")
-    elif enabled and stage == "career" and direction["needs_clarification"]:
+    elif clarify_due and "clarify_direction" not in plan["asked_before"]:
         plan.update(question="clarify_direction", fixed_question="어떤 분야나 활동을 중심으로 더 탐색해 보고 싶으신가요?")
     elif stage == "career":
         plan["question"] = "optional"
@@ -351,6 +376,12 @@ def format_turn_plan(plan):
         lines.append("추가 질문 없이 답한다. question=null.")
     else:
         lines.append("지정된 라포 질문을 따른다.")
+    # 코드가 다시 묻지 않기로 한 질문은 모델도 바꾼 표현으로 되묻지 않게 한다.
+    if "explore_reason" in plan.get("asked_before", []):
+        lines.append("이 선택의 이유는 이미 물었다. 이유를 다시 묻거나 이유 후보를 나열하지 않는다. 사용자가 모르겠다고 했다면 "
+                     "그대로 받아들이고 실제 업무·조건을 알아볼 방법을 안내한다.")
+    if "clarify_direction" in plan.get("asked_before", []):
+        lines.append("어떤 분야·활동을 탐색할지는 이미 물었다. 같은 질문을 다시 하지 않는다.")
     if context := exploration.format_plan(plan.get("exploration")):
         lines.append(context)
     return "\n".join(lines)
@@ -391,13 +422,22 @@ def _split_extra_questions(question):
     return (question[:end].strip(), rest) if _has_question(rest) else (question, None)
 
 
+# 문장에 있는 통념상의 동기 중 사용자가 직접 말하지 않은 묶음을 찾는다.
+def _unsaid_motives(text: str, said: str) -> list[str]:
+    return [name for name, pattern in MOTIVE_PATTERNS.items() if pattern.search(text) and not pattern.search(said)]
+
+
 # 근거 ID·추천 조건 위반은 차단해 대체 응답으로 바꾸고, 질문 위치·개수 같은 형식 문제는 설명을 살린 채 고친다.
-def finalize_reply(state, plan, reply):
+def finalize_reply(state, plan, reply, user_texts=()):
     """구조화 필드로 선언된 추천·근거를 검사한다. 자유 문장의 의미 자체를 판정하는 함수는 아니다.
     본문에 숨긴 단정 등은 프롬프트와 실제 대화 시나리오 평가로 별도 확인해야 한다.
     모델을 다시 호출하지 않으며, 버리거나 떼어 낸 내용은 discarded에 남겨 판정 로그로 확인한다.
+    user_texts는 이번 메시지를 포함한 사용자 발언이다. 사용자가 말하지 않은 동기를 질문·예시 답변에 넣었는지 가린다.
     """
     errors, warnings, discarded = [], [], {}
+    said = "\n".join([*user_texts, *(f"{i['text']} {i.get('evidence') or ''}" for i in conversation_items(state))])
+    # 알아가기 질문 목록에는 돈·안정을 일부러 묻는 질문이 있으므로 진로 상담 답변만 검사한다.
+    check_motives = plan["controller_enabled"] and plan.get("conversation_stage") == "career"
     content = reply.content.strip()
     # 같은 질문만 두 필드에 중복한 경우는 조립 단계에서 한 번만 표시한다. 다른 본문 질문은 계속 검사한다.
     if content == (reply.question or "").strip():
@@ -436,6 +476,11 @@ def finalize_reply(state, plan, reply):
                 discarded["content_question"] = trailing
         elif _has_question(content):
             warnings.append("question_in_content")  # 소제목·수사적 질문은 설명과 함께 남긴다
+    if check_motives and question and _unsaid_motives(question, said):
+        # 사용자가 말하지 않은 동기를 선택지로 묻는 질문은 버린다. 필수 질문이면 아래에서 보완 질문을 붙인다.
+        warnings.append("stereotype_motive")
+        discarded["stereotype_question"] = question
+        question = None
     fallback_rapport_id = None
     if plan["controller_enabled"] and requires_question and not question:
         # 필수 질문만 빠졌다면 설명을 버리지 않고 질문만 보완한다.
@@ -490,12 +535,19 @@ def finalize_reply(state, plan, reply):
     for candidate in recommendations:
         content += f"\n\n**{candidate.candidate.strip()}**: {candidate.reason.strip()}"
         used_ids.update(candidate.basis_ids)
+    if check_motives and _unsaid_motives(content, said):
+        # 일반 정보 설명까지 막지 않도록 본문은 판정 로그에만 남긴다.
+        warnings.append("stereotype_motive_in_content")
     if question:
         content = (content + "\n\n" + question).strip()
     suggestions = []
     if question:
         for suggestion in reply.suggestions if not errors else []:
             suggestion = suggestion.strip()
+            if check_motives and _unsaid_motives(suggestion, said):
+                warnings.append("stereotype_motive")
+                discarded.setdefault("stereotype_suggestions", []).append(suggestion)
+                continue
             if suggestion and len(suggestion) <= 30 and suggestion not in suggestions:
                 suggestions.append(suggestion)
     if plan["question"] == "direction_check":
@@ -518,6 +570,8 @@ def complete_turn(state, plan, reply):
     if reply.question:
         controller["last_question"] = {"type": plan["question"], "item_ids": plan.get("confirm_item_ids", []),
                                        "text": reply.question}
+        if plan["question"] in ("explore_reason", "clarify_direction"):
+            controller["asked_once"][plan["question"]] = controller["direction"]["label"]
         for item_id in plan.get("confirm_item_ids", []):
             controller["asked_confirmations"][str(item_id)] = _item_version(state, _items(state)[item_id])
             if item_id in controller["pending_confirmation_ids"]:

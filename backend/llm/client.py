@@ -143,7 +143,8 @@ def generate_reply(state, history, user_message, turn, plan):
             reply = _parse(_reply_instructions(state, turn, plan), messages, Reply, "reply")
     else:
         reply = _parse(_reply_instructions(state, turn, plan), messages, Reply, "reply")
-    controlled = finalize_reply(state, plan, reply)
+    controlled = finalize_reply(state, plan, reply,
+                                user_texts=[m["content"] for m in messages if m["role"] == "user"])
     controlled.searches = searches
     return controlled
 
